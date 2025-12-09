@@ -1,0 +1,321 @@
+
+/*CREATE A DATASET CONTAINING OPEN DATE AND ONE LINE FOR EACH MONTH THE CLIENT/ACCOUNT WAS ON BOOK*/
+/*EACH LINE SHOULD CONTAIN THE ARREARS STATUS FOR THAT MONTH AND THE MONTH ON BOOK (MOB)*/
+
+/*sort data in the correct order:*/
+PROC SORT DATA= _save.perf01;
+BY account_number open_date;
+RUN;
+
+/*THE PERFORMANCE DEFINITION CAN BE A COMBINATION OF ARREARS STATUS, WRITTEN OFF ACCOUNTS AND DEBT REVIEW*/
+
+/*•	Stat1 = months in arrears (0, 1, 2, 3 etc.)*/
+/*•	Stat2 = written-off indicator (99 is written-off and 0 is not written-off)*/
+/*•	Stat3 = Debt review indicator (1 is in debt review and 0 is not in debt review)*/
+
+/*PERFORM FREQUENCY CHECKS ON EACH "Stat"*/
+
+PROC FREQ DATA=_save.perf01;TABLES mob * Stat1/NOROW NOCOL NOPERCENT MISSING;RUN;
+PROC FREQ DATA=_save.perf01;TABLES Stat1 * Stat2/NOROW NOCOL NOPERCENT MISSING;RUN;
+PROC FREQ DATA=_save.perf01;TABLES Stat1 * Stat3/NOROW NOCOL NOPERCENT MISSING;RUN;
+
+
+DATA perf02;
+SET _save.perf01;
+
+/*********************************************************************************************/
+/* 			                  	Original Bucket Allocation                                   */
+/*********************************************************************************************/
+
+
+FORMAT ArrBucketallocation $33.;
+    IF Stat2 = 99 THEN ArrBucketallocation = '7 Written Off'; /*written off accounts*/
+	ELSE IF Stat3 =1 then ArrBucketallocation = '8 DR';
+	ELSE IF Stat1 <=0 then ArrBucketallocation = '0 Current'; /*no arrears*/
+	ELSE IF Stat1 =1 then ArrBucketallocation = '1 Cycle Arr'; /*1 month in arrears*/
+	ELSE IF Stat1 =2 then ArrBucketallocation = '2 Cycle Arr'; /*2 month in arrears*/
+	ELSE IF Stat1 =3 then ArrBucketallocation = '3 Cycle Arr'; /*3 month in arrears*/
+	ELSE IF Stat1 =4 then ArrBucketallocation = '4 Cycle Arr'; /*4 month in arrears*/
+	ELSE IF Stat1 =5 then ArrBucketallocation = '5 Cycle Arr'; /*5 month in arrears*/
+	ELSE IF Stat1 >=6 then ArrBucketallocation = '6 Cycle Arr+'; /*6 month in arrears*/
+	ELSE ArrBucketallocation = '9 Other';
+
+FORMAT ArrBucketallocation_N 5.;
+     IF ArrBucketallocation IN ('0 Current') THEN ArrBucketallocation_N = 00;
+	 ELSE IF ArrBucketallocation IN ('8 DR')  THEN ArrBucketallocation_N = 98;
+	 ELSE IF ArrBucketallocation IN ('7 Written Off')  THEN ArrBucketallocation_N = 99;
+     ELSE IF ArrBucketallocation IN ('1 Cycle Arr')  THEN ArrBucketallocation_N = 01;
+     ELSE IF ArrBucketallocation IN ('2 Cycle Arr')  THEN ArrBucketallocation_N = 02;
+     ELSE IF ArrBucketallocation IN ('3 Cycle Arr')  THEN ArrBucketallocation_N = 03;
+     ELSE IF ArrBucketallocation IN ('4 Cycle Arr')  THEN ArrBucketallocation_N = 04;
+     ELSE IF ArrBucketallocation IN ('5 Cycle Arr')  THEN ArrBucketallocation_N = 05;
+	 ELSE IF ArrBucketallocation IN ('6 Cycle Arr+')  THEN ArrBucketallocation_N = 06;
+     ELSE ArrBucketallocation_N = -99;
+
+/*********************************************************************************************/
+/* 			                     Flag Debt Review accounts                                   */
+/*********************************************************************************************/
+	IF Stat3 =1 then DR_Flag =1;
+    Else DR_Flag =0;
+
+/*********************************************************************************************/
+/* 			                     Flag Closed accounts                                        */
+/*********************************************************************************************/
+
+/*FORMAT CLS_Flag $33.;*/
+/*	IF Close_DATE <> . then CLS_Flag = '1 Closed/Settled';*/
+/*	Else CLS_Flag ='0 OPEN';*/
+
+RUN;
+
+PROC FREQ DATA=performance_odfus_201804date1;TABLES ArrBucketallocation Stat1/NOROW NOCOL NOPERCENT MISSING;RUN;
+PROC FREQ DATA=performance_odfus_201804date1;TABLES ArrBucketallocation * Stat1/NOROW NOCOL NOPERCENT MISSING;RUN;
+PROC FREQ DATA=performance_odfus_201804date1;TABLES ArrBucketallocation * Stat2/NOROW NOCOL NOPERCENT MISSING;RUN;
+PROC FREQ DATA=performance_odfus_201804date1;TABLES DR_Flag * Stat3/NOROW NOCOL NOPERCENT MISSING;RUN;
+PROC FREQ DATA=performance_odfus_201804date1;TABLES MOB * ArrBucketallocation/NOROW NOCOL NOPERCENT MISSING;RUN;
+
+
+
+DATA perf03;
+ SET perf02;
+	MONTHNR = MOB+1; /*just so we don't work wiht mob=0*/
+	temp=put(open_date,yymmdd10.);
+	OPEN_Month_new =compress(substr(temp,1,7),"-");
+RUN;
+
+PROC FREQ DATA=performance_odfus_201804date2;TABLES MONTHNR OPEN_Month_new/NOROW NOCOL NOPERCENT MISSING;RUN;
+
+/*select the max number MOB*/
+PROC SQL ;	
+    SELECT MAX(MONTHNR) INTO : TOTAL_MONTHS FROM perf03 AS TOTAL_MONTHS; /*89*/
+QUIT;
+%put &TOTAL_MONTHS;
+
+/* MAKE FLAT */;
+PROC SORT DATA = perf03;
+BY account_number MONTHNR;
+RUN;
+
+
+DATA perf04;
+	ARRAY Arrears 	[&TOTAL_MONTHS];
+	SET perf03;
+	BY 
+	account_number; /*do it per customer*/
+
+	RETAIN 
+/*	a client number can also be inserted here*/
+	account_number
+    open_date
+	DR_Flag
+	MOB
+	MONTHNR
+	Arrears1 - %SYSFUNC(COMPRESS(Arrears&TOTAL_MONTHS)) /*1 - whatever the max mob is per customer*/
+	;
+
+    IF FIRST.account_number THEN DO
+	i = 1 to &TOTAL_MONTHS;
+		Arrears [i] =.;
+	END;
+
+/*********************************************************************************************/
+/* 			        ASSIGN THE FIELDS IN YOUR LONG FILE TO NEW ARRAYS                        */
+/*********************************************************************************************/
+	Arrears [MONTHNR] = ArrBucketallocation_N;
+
+	IF LAST.account_number THEN OUTPUT;
+/**/
+	KEEP
+/*unique keys such as application number, client number, account number*/
+ARREARS_BUCKET
+FINAL_DECISION
+MOB
+Stat3
+Woff_amt
+date
+limit
+account_number
+open_date
+stat1
+stat2
+status
+max_mob
+close_date
+early_closure
+MONTHNR
+DR_Flag
+
+	Arrears1 - %SYSFUNC(COMPRESS(Arrears&TOTAL_MONTHS))
+	;
+
+RUN;
+
+
+DATA perf05;
+
+ARRAY Arrears [*] Arrears1 - %SYSFUNC(COMPRESS(Arrears&TOTAL_MONTHS));
+ARRAY WArrears [&TOTAL_MONTHS] WArrears_1 - %SYSFUNC(COMPRESS(WArrears_&TOTAL_MONTHS));
+ARRAY ArrCount [&TOTAL_MONTHS] ArrearsCOUNT_1 - %SYSFUNC(COMPRESS(ArrearsCOUNT_&TOTAL_MONTHS));
+
+SET perf04;
+
+
+DO WACOUNT = 1 TO &TOTAL_MONTHS; /* initialize */
+
+WArrears [WACOUNT] = .;
+ArrCount [WACOUNT] = 0;
+
+
+END; /* DO WACOUNT = 1 TO 48; */
+
+
+DO ACOUNT = 1 TO &TOTAL_MONTHS;
+
+DO MCOUNT = 1 TO &TOTAL_MONTHS;
+
+
+IF MCOUNT <= (ACOUNT + 1) THEN DO;
+
+
+IF Arrears [MCOUNT] > WArrears [ACOUNT] THEN WArrears [ACOUNT] = Arrears [MCOUNT];
+
+IF Arrears [MCOUNT] NE . THEN ArrCount [ACOUNT] = ArrCount [ACOUNT] + 1;
+
+END; /* IF MCOUNT <= (ACOUNT + 1) THEN DO; */
+
+
+END; /* DO MCOUNT = 1 TO 48; */
+
+
+END; /* DO ACOUNT = 1 TO 48; */
+
+
+DROP
+WACOUNT
+ACOUNT
+MCOUNT
+;
+RUN;
+
+
+
+DATA perf05;
+SET perf04;
+/*6vs6*/
+WArrears_7_12 = MAX(OF Arrears7 - Arrears12);
+/*12vs12*/
+WArrears_13_24 = MAX(OF Arrears13 - Arrears24); 
+/*18vs18*/
+WArrears_19_36 = MAX(OF Arrears19 - Arrears36); 
+
+WArrears_10_18 = MAX(OF Arrears10 - Arrears18); 
+RUN;
+
+/*********************************************************************************************/
+/* 			                    	ROLL RATES                                              */
+/*********************************************************************************************/
+
+/*WArrears_6*/
+PROC FREQ DATA=perf05;
+WHERE MONTHNR >=7;
+TABLES WArrears_6 * WArrears_7_12/NOROW NOCOL NOPERCENT;
+RUN;
+
+
+/*WArrears_12*/
+PROC FREQ DATA=perf05;
+WHERE MONTHNR >=13;
+TABLES WArrears_12 * WArrears_13_24/NOROW NOCOL NOPERCENT;
+RUN;
+
+
+/*WArrears_18*/
+PROC FREQ DATA=perf05;
+WHERE MONTHNR >=19;
+TABLES WArrears_18 * WArrears_19_36/NOROW NOCOL NOPERCENT;
+RUN;
+
+
+
+/******************************************************************************************/
+/* 			                    	Maturity                                              */
+/******************************************************************************************/
+
+
+%macro maturity(value);
+PROC FREQ DATA = perf05;
+TABLES  WArrears_&value. * WArrears_&value./ NOCOL NOROW NOPERCENT;
+RUN;
+
+
+%mend;
+%maturity(1); %maturity(2); %maturity(3); %maturity(4); %maturity(5); %maturity(6); %maturity(7);
+%maturity(8); %maturity(9); %maturity(10); %maturity(11); %maturity(12); %maturity(13); %maturity(14);
+%maturity(15); %maturity(16); %maturity(17); %maturity(18); %maturity(19); %maturity(20); %maturity(21);
+%maturity(22); %maturity(23); %maturity(24); %maturity(25); %maturity(26); %maturity(27); %maturity(28);
+%maturity(29); %maturity(30); %maturity(31); %maturity(32); %maturity(33); %maturity(34); %maturity(35);
+%maturity(36); %maturity(37); %maturity(38); %maturity(39); %maturity(40); %maturity(41); %maturity(42);
+%maturity(43); %maturity(44); %maturity(45); %maturity(46); %maturity(47); %maturity(48); %maturity(49);
+%maturity(50);%maturity(51); %maturity(52); %maturity(53); %maturity(54); %maturity(55); %maturity(56); %maturity(57);
+%maturity(58); %maturity(59); %maturity(60);
+%maturity(61); %maturity(62); %maturity(63); %maturity(64); %maturity(65);
+
+
+
+
+/**************************************************************************************************/
+/* 			                          	   GBI INDICATOR                                          */
+/**************************************************************************************************/
+
+
+/*Step 1*/
+/*GBI18_old is the first flag.*/
+/*Here we are looking at the worst arrear status of a customer in 18 months on book and classifying them as GBI.*/
+data perf06;
+set perf05;
+/*18 months*/
+attrib GBI18_old format= $10.;
+If WArrears_18 >= 3 or DR_Flag = 1 or Stat2 = 99 Then GBI18_old = "B";
+else If WArrears_18 = 2 Then GBI18_old = "I1";
+else If WArrears_18 in (0,1) Then GBI18_old = "G";
+run;
+
+/*Step 2*/
+/*GBI18_middel is the next flag*/
+/*Here we are splitting the population into 2 groups with the first if statement:*/
+/*1. where the customer has a max months on book less than 18 months*/
+/*2. where the max months on book of a customer is greater that 18 months*/
+/*if max_mob<18:*/
+/*1. if the customer already had a bad status (based on first flag), then the status will stay bad.*/
+/*2. if the customer had a good or indeterminate status (based on first flag), then the status will change to indeterminate 2.*/
+/*this is because the customer was not on book for long enough to definitely say if this customer is a true good,*/
+/*because a lot can happen in 18 months time. But if a customer was already bad then they are bad.*/
+data perf07;
+set perf06;
+attrib GBI18_middel format= $10.;
+if max_mob < 6 then do;
+if GBI18_old = "B" then GBI18_middel=GBI18_old;
+else if GBI18_old in ("G","I1") then GBI18_middel="I2";
+end;
+else if max_mob >= 6 then do;
+GBI18_middel=GBI18_old;
+end;
+run;
+
+/*Step 3*/
+/*here the final GBI18 flag gets created.*/
+/*the population is again split into 2 groups:*/
+/*1. if the customer only had 1 limit */
+/*2. if a customer had more that one limit*/
+/*if a customer has one limit then the GBI18_middel will apply.*/
+/*if a customer has multiple limit increases then GBI18_old will apply.*/
+/*this is because a limit increase is regarded as a "new application" and the previous limit was regarded as closed.*/
+/*the assumption is for a customer to have gotten a limit increase the customer would have been a good customer because a limit*/
+/*increase would not have been givin to a customer that was already in arrears.*/
+/*this is to ensure an unbias population to build on*/
+data _Save.perf_final;
+set perf07;
+attrib GBI18 format= $10.;
+if max_cumulative =0 then GBI18=GBI18_middel;
+else if max_cumulative >0 then GBI18=GBI18_old;
+run;
